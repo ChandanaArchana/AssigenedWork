@@ -13,14 +13,15 @@ A FastAPI application with local Whisper transcription and a SQLite-backed histo
 
 ```powershell
 python -m venv venv
-.\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn app.main:app --reload
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+.\venv\Scripts\python.exe -m uvicorn app.main:app --reload
 ```
 
 Open [http://127.0.0.1:8000](http://127.0.0.1:8000) for the dashboard or [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) for the API.
 
 The first recording downloads the `base` Whisper model. Set `WHISPER_MODEL` to another faster-whisper model name if desired. Set `DATABASE_URL` to override the default SQLite database URL.
+
+Use the virtual environment's Python for both installation and startup. A `metadata_errors` PyAV `TypeError` usually means Uvicorn was launched from a different Python installation with an incompatible PyAV version.
 
 ## API
 
