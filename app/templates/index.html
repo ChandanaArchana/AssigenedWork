@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Speech to Text Service</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/4.5.2/css/bootstrap.min.css">
+</head>
+<body>
+    <div class="container">
+        <h1 class="mt-5">Speech to Text Transcription</h1>
+        <form id="transcription-form" class="mt-4">
+            <div class="form-group">
+                <label for="audio-input">Upload Audio File:</label>
+                <input type="file" class="form-control-file" id="audio-input" accept="audio/*" required>
+            </div>
+            <button type="submit" class="btn btn-primary">Transcribe</button>
+        </form>
+        <h2 class="mt-5">Transcription History</h2>
+        <ul id="transcription-history" class="list-group mt-3"></ul>
+    </div>
+
+    <script>
+        document.getElementById('transcription-form').addEventListener('submit', function(event) {
+            event.preventDefault();
+            const audioInput = document.getElementById('audio-input').files[0];
+            const formData = new FormData();
+            formData.append('audio', audioInput);
+
+            fetch('/transcribe', {
+                method: 'POST',
+                body: formData
+            })
+            .then(response => response.json())
+            .then(data => {
+                // Handle the transcription result
+                alert('Transcription: ' + data.transcription);
+                loadTranscriptionHistory();
+            })
+            .catch(error => console.error('Error:', error));
+        });
+
+        function loadTranscriptionHistory() {
+            fetch('/transcription-history')
+                .then(response => response.json())
+                .then(data => {
+                    const historyList = document.getElementById('transcription-history');
+                    historyList.innerHTML = '';
+                    data.forEach(item => {
+                        const listItem = document.createElement('li');
+                        listItem.className = 'list-group-item';
+                        listItem.textContent = item.transcription;
+                        historyList.appendChild(listItem);
+                    });
+                });
+        }
+
+        // Load transcription history on page load
+        window.onload = loadTranscriptionHistory;
+    </script>
+</body>
+</html>
