@@ -22,21 +22,33 @@ class TranscriptionPayload(BaseModel):
     transcription_text: str = Field(min_length=1)
 
 
+def transcribe_upload(audio: UploadFile, language: str) -> tuple[str, str]:
+    if language not in {"auto", "en", "hi", "es", "fr"}:
+        raise HTTPException(status_code=422, detail="Unsupported recognition language")
+
+    suffix = Path(audio.filename or "").suffix or ".webm"
+    return transcribe_audio(audio.file, language, suffix)
+
+
+@router.post("/transcribe/preview")
+def transcribe_preview(
+    audio: UploadFile = File(...),
+    language: str = Form("auto"),
+):
+    transcription_text, detected_language = transcribe_upload(audio, language)
+    return {
+        "transcription_text": transcription_text,
+        "language": detected_language,
+    }
+
+
 @router.post("/transcribe", status_code=status.HTTP_201_CREATED)
 def transcribe_recording(
     audio: UploadFile = File(...),
     language: str = Form("auto"),
     db: Session = Depends(get_db),
 ):
-    if language not in {"auto", "en", "hi", "es", "fr"}:
-        raise HTTPException(status_code=422, detail="Unsupported recognition language")
-
-    suffix = Path(audio.filename or "").suffix or ".webm"
-    transcription_text, detected_language = transcribe_audio(
-        audio.file,
-        language,
-        suffix,
-    )
+    transcription_text, detected_language = transcribe_upload(audio, language)
     if not transcription_text:
         raise HTTPException(status_code=422, detail="No speech was detected")
 

@@ -234,7 +234,7 @@
         <div class="save-row">
             <button id="save-button" type="button">Save transcription</button>
         </div>
-        <p class="hint">The local Whisper model produces the saved transcript after recording. Interim live preview uses your browser's Web Speech API when available. Choose Auto-detect or Hindi-English for mixed Hindi and English. The first local transcription downloads the configured model.</p>
+        <p class="hint">Local Whisper refreshes the transcript preview every few seconds and saves the final result when you stop. Choose Auto-detect or Hindi-English for mixed Hindi and English. The first transcription downloads the configured model.</p>
     </section>
 
     <section class="card" aria-labelledby="history-heading">
@@ -245,7 +245,6 @@
 </main>
 
 <script>
-    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     const languageSelect = document.getElementById("language");
     const transcriptField = document.getElementById("transcript");
     const startButton = document.getElementById("start-button");
@@ -255,13 +254,13 @@
     const historyMessage = document.getElementById("history-message");
     const historyContainer = document.getElementById("history");
 
-    let recognition;
     let mediaRecorder;
     let mediaStream;
     let audioChunks = [];
     let recording = false;
     let transcribing = false;
-    let finalTranscript = "";
+    let previewInterval;
+    let previewPromise = null;
     let activeTranscriptionId = null;
 
     function setRecordingStatus(message, isError = false) {
@@ -280,7 +279,6 @@
             setRecordingStatus("Microphone recording is not supported by this browser.", true);
             return;
         }
-        finalTranscript = "";
         transcriptField.value = "";
         activeTranscriptionId = null;
         try {
@@ -289,8 +287,9 @@
             const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
                 ? "audio/webm;codecs=opus"
                 : "";
+            const stream = mediaStream;
             mediaRecorder = new MediaRecorder(
-                mediaStream,
+                stream,
                 mimeType ? { mimeType } : undefined
             );
             mediaRecorder.ondataavailable = (event) => {
@@ -299,67 +298,16 @@
                 }
             };
             mediaRecorder.onstop = () => {
-                mediaStream.getTracks().forEach((track) => track.stop());
+                stream.getTracks().forEach((track) => track.stop());
+                mediaStream = null;
                 const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || "audio/webm" });
                 transcribeRecording(blob);
             };
             mediaRecorder.start(1000);
             recording = true;
             updateRecordingButtons();
-
-            if (Recognition) {
-                const browserLocales = {
-                    auto: "en-IN",
-                    en: "en-IN",
-                    hi: "hi-IN",
-                    es: "es-ES",
-                    fr: "fr-FR"
-                };
-                recognition = new Recognition();
-                recognition.lang = browserLocales[languageSelect.value] || "en-IN";
-                recognition.continuous = true;
-                recognition.interimResults = true;
-                recognition.onresult = (event) => {
-                    let interimTranscript = "";
-                    for (let index = event.resultIndex; index < event.results.length; index += 1) {
-                        const text = event.results[index][0].transcript;
-                        if (event.results[index].isFinal) {
-                            finalTranscript += `${text.trim()} `;
-                        } else {
-                            interimTranscript += text;
-                        }
-                    }
-                    transcriptField.value = `${finalTranscript}${interimTranscript}`.trimStart();
-                };
-                recognition.onerror = (event) => {
-                    setRecordingStatus(
-                        `Browser live preview unavailable (${event.error}); local transcription will continue.`,
-                        true
-                    );
-                    recognition = null;
-                };
-                recognition.onend = () => {
-                    if (recording && recognition) {
-                        try {
-                            recognition.start();
-                        } catch (error) {
-                            recognition = null;
-                            setRecordingStatus("Live preview stopped; local transcription will continue.", true);
-                        }
-                    }
-                };
-                try {
-                    recognition.start();
-                } catch (error) {
-                    recognition = null;
-                    setRecordingStatus("Live preview unavailable; local transcription will run when stopped.", true);
-                }
-                if (recognition) {
-                    setRecordingStatus("Recording. Live preview is shown while you speak.");
-                }
-            } else {
-                setRecordingStatus("Recording. Local transcription will run when you stop.");
-            }
+            setRecordingStatus("Recording locally. Preview updates every few seconds.");
+            previewInterval = window.setInterval(updateLocalPreview, 6000);
         } catch (error) {
             if (mediaStream) {
                 mediaStream.getTracks().forEach((track) => track.stop());
@@ -372,33 +320,65 @@
     }
 
     function stopRecording() {
-        if (recognition) {
-            recognition.stop();
-            recognition = null;
-        }
         recording = false;
         updateRecordingButtons();
+        window.clearInterval(previewInterval);
         if (mediaRecorder && mediaRecorder.state !== "inactive") {
             setRecordingStatus("Recording stopped. Running local Whisper transcription...");
             mediaRecorder.stop();
         }
     }
 
-    async function transcribeRecording(blob) {
-        transcribing = true;
-        updateRecordingButtons();
+    async function uploadAudio(blob, endpoint) {
         const formData = new FormData();
         formData.append("audio", blob, "recording.webm");
         formData.append("language", languageSelect.value);
-        try {
-            const response = await fetch("/api/transcribe", {
-                method: "POST",
-                body: formData
+        const response = await fetch(endpoint, {
+            method: "POST",
+            body: formData
+        });
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(result.detail || `Transcription failed (${response.status}).`);
+        }
+        return result;
+    }
+
+    async function updateLocalPreview() {
+        if (!recording || audioChunks.length === 0 || previewPromise) {
+            return;
+        }
+        const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || "audio/webm" });
+        previewPromise = uploadAudio(blob, "/api/transcribe/preview")
+            .then((result) => {
+                if (recording && result.transcription_text) {
+                    transcriptField.value = result.transcription_text;
+                    setRecordingStatus(`Recording locally. Preview language: ${result.language}.`);
+                }
+            })
+            .catch((error) => {
+                if (recording) {
+                    setRecordingStatus(
+                        `Local preview update failed (${error.message}); final transcription will run when you stop.`,
+                        true
+                    );
+                }
+            })
+            .finally(() => {
+                previewPromise = null;
             });
-            const result = await response.json();
-            if (!response.ok) {
-                throw new Error(result.detail || `Transcription failed (${response.status}).`);
-            }
+        await previewPromise;
+    }
+
+    async function transcribeRecording(blob) {
+        window.clearInterval(previewInterval);
+        if (previewPromise) {
+            await previewPromise;
+        }
+        transcribing = true;
+        updateRecordingButtons();
+        try {
+            const result = await uploadAudio(blob, "/api/transcribe");
             transcriptField.value = result.transcription_text;
             activeTranscriptionId = result.id;
             setRecordingStatus(`Saved local transcription (${result.language}).`);
@@ -444,7 +424,6 @@
                 transcription_text: text
             });
             activeTranscriptionId = result ? result.id : null;
-            finalTranscript = "";
             setRecordingStatus(wasUpdate ? "Transcription updated." : "Transcription saved.");
             await loadHistory();
         } catch (error) {
@@ -544,7 +523,7 @@
     saveButton.addEventListener("click", saveTranscription);
     transcriptField.addEventListener("input", () => {
         if (!transcriptField.value.trim()) {
-            finalTranscript = "";
+            activeTranscriptionId = null;
         }
     });
 
