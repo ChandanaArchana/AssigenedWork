@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from av.error import InvalidDataError
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -27,7 +28,13 @@ def transcribe_upload(audio: UploadFile, language: str) -> tuple[str, str]:
         raise HTTPException(status_code=422, detail="Unsupported recognition language")
 
     suffix = Path(audio.filename or "").suffix or ".webm"
-    return transcribe_audio(audio.file, language, suffix)
+    try:
+        return transcribe_audio(audio.file, language, suffix)
+    except InvalidDataError as error:
+        raise HTTPException(
+            status_code=422,
+            detail="Audio could not be decoded. Please record again and retry.",
+        ) from error
 
 
 @router.post("/transcribe/preview")

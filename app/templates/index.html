@@ -255,12 +255,16 @@
     const historyContainer = document.getElementById("history");
 
     let mediaRecorder;
+    let previewRecorder;
     let mediaStream;
     let audioChunks = [];
+    let previewChunks = [];
+    let previewText = "";
     let recording = false;
     let transcribing = false;
     let previewInterval;
     let previewPromise = null;
+    let previewUpdating = false;
     let activeTranscriptionId = null;
 
     function setRecordingStatus(message, isError = false) {
@@ -272,6 +276,20 @@
         startButton.disabled = recording || !window.MediaRecorder;
         stopButton.disabled = !recording;
         saveButton.disabled = recording || transcribing;
+    }
+
+    function startPreviewRecorder(stream) {
+        previewChunks = [];
+        previewRecorder = new MediaRecorder(
+            stream,
+            mediaRecorder.mimeType ? { mimeType: mediaRecorder.mimeType } : undefined
+        );
+        previewRecorder.ondataavailable = (event) => {
+            if (event.data.size > 0) {
+                previewChunks.push(event.data);
+            }
+        };
+        previewRecorder.start();
     }
 
     async function startRecording() {
@@ -303,12 +321,21 @@
                 const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || "audio/webm" });
                 transcribeRecording(blob);
             };
+            previewText = "";
+            startPreviewRecorder(stream);
             mediaRecorder.start(1000);
             recording = true;
             updateRecordingButtons();
             setRecordingStatus("Recording locally. Preview updates every few seconds.");
             previewInterval = window.setInterval(updateLocalPreview, 6000);
         } catch (error) {
+            if (previewRecorder && previewRecorder.state !== "inactive") {
+                previewRecorder.stop();
+            }
+            if (mediaRecorder && mediaRecorder.state !== "inactive") {
+                mediaRecorder.onstop = null;
+                mediaRecorder.stop();
+            }
             if (mediaStream) {
                 mediaStream.getTracks().forEach((track) => track.stop());
                 mediaStream = null;
@@ -323,6 +350,9 @@
         recording = false;
         updateRecordingButtons();
         window.clearInterval(previewInterval);
+        if (previewRecorder && previewRecorder.state !== "inactive") {
+            previewRecorder.stop();
+        }
         if (mediaRecorder && mediaRecorder.state !== "inactive") {
             setRecordingStatus("Recording stopped. Running local Whisper transcription...");
             mediaRecorder.stop();
@@ -355,29 +385,54 @@
     }
 
     async function updateLocalPreview() {
-        if (!recording || audioChunks.length === 0 || previewPromise) {
+        if (
+            !recording ||
+            !previewRecorder ||
+            previewRecorder.state !== "recording" ||
+            previewPromise ||
+            previewUpdating
+        ) {
             return;
         }
-        const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || "audio/webm" });
-        previewPromise = uploadAudio(blob, "/api/transcribe/preview")
-            .then((result) => {
-                if (recording && result.transcription_text) {
-                    transcriptField.value = result.transcription_text;
-                    setRecordingStatus(`Recording locally. Preview language: ${result.language}.`);
-                }
-            })
-            .catch((error) => {
-                if (recording) {
-                    setRecordingStatus(
-                        `Local preview update failed (${error.message}); final transcription will run when you stop.`,
-                        true
-                    );
-                }
-            })
-            .finally(() => {
-                previewPromise = null;
+        previewUpdating = true;
+        try {
+            const completedRecorder = previewRecorder;
+            const completedChunks = previewChunks;
+            const blobReady = new Promise((resolve) => {
+                completedRecorder.addEventListener("stop", () => {
+                    resolve(new Blob(completedChunks, {
+                        type: completedRecorder.mimeType || "audio/webm"
+                    }));
+                }, { once: true });
             });
-        await previewPromise;
+            completedRecorder.stop();
+            const blob = await blobReady;
+            if (!recording) {
+                return;
+            }
+            startPreviewRecorder(mediaStream);
+            if (blob.size === 0) {
+                return;
+            }
+            previewPromise = uploadAudio(blob, "/api/transcribe/preview");
+            const result = await previewPromise;
+            const segmentText = result.transcription_text.trim();
+            if (recording && segmentText) {
+                previewText = [previewText, segmentText].filter(Boolean).join(" ");
+                transcriptField.value = previewText;
+                setRecordingStatus(`Recording locally. Preview language: ${result.language}.`);
+            }
+        } catch (error) {
+            if (recording) {
+                setRecordingStatus(
+                    `Local preview update failed (${error.message}); final transcription will run when you stop.`,
+                    true
+                );
+            }
+        } finally {
+            previewPromise = null;
+            previewUpdating = false;
+        }
     }
 
     async function transcribeRecording(blob) {
