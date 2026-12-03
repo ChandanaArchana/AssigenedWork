@@ -1,8 +1,13 @@
-from flask_sqlalchemy import SQLAlchemy
+from collections.abc import Generator
 
-db = SQLAlchemy() 
+from sqlalchemy.orm import Session
 
-def init_db(app):
-    db.init_app(app)
-    with app.app_context():
-        db.create_all()
+from app.database.db_config import SessionLocal
+
+
+def get_db() -> Generator[Session, None, None]:
+    session = SessionLocal()
+    try:
+        yield session
+    finally:
+        session.close()

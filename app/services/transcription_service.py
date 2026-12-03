@@ -1,28 +1,74 @@
-from flask import jsonify
-import requests
+import os
+import shutil
+import tempfile
+from functools import lru_cache
+from pathlib import Path
+from typing import BinaryIO
 
-class TranscriptionService:
-    def __init__(self, api_key):
-        self.api_key = api_key
-        self.api_url = "https://api.example.com/speech-to-text"  # Replace with actual API URL
+from sqlalchemy.orm import Session
 
-    def transcribe_audio(self, audio_file):
-        headers = {
-            'Authorization': f'Bearer {self.api_key}',
-            'Content-Type': 'audio/wav'  # Adjust based on the audio format
-        }
-        with open(audio_file, 'rb') as f:
-            response = requests.post(self.api_url, headers=headers, data=f)
-        
-        if response.status_code == 200:
-            return response.json().get('transcription')
-        else:
-            return None
+from app.models.transcription_model import Transcription
 
-    def get_transcription_history(self, db_session):
-        return db_session.query(TranscriptionModel).all()
 
-    def save_transcription(self, db_session, transcription_text):
-        transcription = TranscriptionModel(text=transcription_text)
-        db_session.add(transcription)
-        db_session.commit()
+@lru_cache(maxsize=1)
+def _load_whisper_model():
+    from faster_whisper import WhisperModel
+
+    model_name = os.getenv("WHISPER_MODEL", "base")
+    return WhisperModel(model_name, device="cpu", compute_type="int8")
+
+
+def transcribe_audio(audio: BinaryIO, language: str, suffix: str) -> tuple[str, str]:
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as temporary_audio:
+        shutil.copyfileobj(audio, temporary_audio)
+        audio_path = temporary_audio.name
+
+    try:
+        model = _load_whisper_model()
+        segments, metadata = model.transcribe(
+            audio_path,
+            language=None if language == "auto" else language,
+            vad_filter=True,
+        )
+        text = " ".join(segment.text.strip() for segment in segments).strip()
+        return text, metadata.language
+    finally:
+        Path(audio_path).unlink(missing_ok=True)
+
+
+def list_transcriptions(db: Session) -> list[Transcription]:
+    return (
+        db.query(Transcription)
+        .order_by(Transcription.created_at.desc(), Transcription.id.desc())
+        .all()
+    )
+
+
+def get_transcription(db: Session, transcription_id: int) -> Transcription | None:
+    return db.get(Transcription, transcription_id)
+
+
+def create_transcription(db: Session, language: str, transcription_text: str) -> Transcription:
+    transcription = Transcription(language=language, transcription_text=transcription_text)
+    db.add(transcription)
+    db.commit()
+    db.refresh(transcription)
+    return transcription
+
+
+def update_transcription(
+    db: Session,
+    transcription: Transcription,
+    language: str,
+    transcription_text: str,
+) -> Transcription:
+    transcription.language = language
+    transcription.transcription_text = transcription_text
+    db.commit()
+    db.refresh(transcription)
+    return transcription
+
+
+def delete_transcription(db: Session, transcription: Transcription) -> None:
+    db.delete(transcription)
+    db.commit()

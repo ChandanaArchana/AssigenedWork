@@ -1,14 +1,18 @@
-import sys
-import os
+from pathlib import Path
+
 from fastapi import FastAPI
+from fastapi.responses import FileResponse
+
 from app.routes.transcription_routes import router as transcription_router
 from app.database.db_config import init_db
 
-# Add the project root to the Python path
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 def create_app():
     app = FastAPI(title="Speech-to-Text API")
+
+    @app.get("/", include_in_schema=False)
+    def dashboard():
+        return FileResponse(Path(__file__).parent / "templates" / "index.html")
 
     # Initialize the database
     init_db()

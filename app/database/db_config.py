@@ -1,13 +1,16 @@
+import os
+
 from sqlalchemy import create_engine
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import declarative_base, sessionmaker
 
-DATABASE_URI = 'sqlite:///transcriptions.db'  # Update with your database URI
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./transcriptions.db")
+engine_options = {"connect_args": {"check_same_thread": False}} if DATABASE_URL.startswith("sqlite") else {}
 
-engine = create_engine(DATABASE_URI)
+engine = create_engine(DATABASE_URL, **engine_options)
 Base = declarative_base()
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+SessionLocal = sessionmaker(autoflush=False, autocommit=False, bind=engine)
 
 def init_db():
-    import app.models.transcription_model  # Importing models to create tables
-    Base.metadata.create_all(bind=engine)
+    from app.models.transcription_model import Transcription
+
+    Base.metadata.create_all(bind=engine, tables=[Transcription.__table__])
